@@ -130,7 +130,17 @@ fi
 MIN_SUSPICIOUS_REQUESTS=3    # Минимум «жёстких» подозрительных запросов
 WP_SOFT_THRESHOLD=20         # Порог для «мягких» WordPress‑паттернов (брутфорс)
 TIME_WINDOW=300              # Окно анализа в секундах (5 минут)
-BLOCK_DURATION=7200          # Длительность блокировки в секундах (2 часа)
+
+# На сколько блокировать IP (в секундах). Это таймаут записи ipset: по его
+# истечении адрес автоматически разблокируется. Применяется и к ipset, и к
+# экспортируемому .rsc для MikroTik.
+# Примеры: 3600=1ч, 7200=2ч, 21600=6ч, 86400=1 сутки, 604800=7 суток.
+BLOCK_DURATION=7200
+# Переопределение без правки скрипта: положить число в $STATE_DIR/block_duration
+if [ -f "$STATE_DIR/block_duration" ]; then
+    _bd=$(head -n1 "$STATE_DIR/block_duration" 2>/dev/null | tr -cd '0-9')
+    [ -n "$_bd" ] && [ "$_bd" -gt 0 ] 2>/dev/null && BLOCK_DURATION="$_bd"
+fi
 
 # Белый список User-Agent (регулярные выражения) - НЕ блокировать
 WHITELIST_USER_AGENTS=(
@@ -345,21 +355,15 @@ block_ip() {
         return 0
     fi
     
-    # Добавляем IP в набор блокировки
+    # Добавляем IP в набор блокировки с явным таймаутом.
+    # Разблокировка — автоматически по истечении timeout на стороне ipset,
+    # поэтому фоновый sleep не нужен (он плодил процессы и дублировал логику).
     local error_output
-    error_output=$(ipset add blocked_ips "$ip" 2>&1)
+    error_output=$(ipset add blocked_ips "$ip" timeout "$BLOCK_DURATION" 2>&1)
     local exit_code=$?
-    
+
     if [ $exit_code -eq 0 ]; then
-        log_message "✓ Заблокирован IP: $ip | Причина: $reason"
-        
-        # Планируем разблокировку через 2 часа
-        (
-            sleep $BLOCK_DURATION
-            ipset del blocked_ips "$ip" 2>/dev/null
-            log_message "→ Разблокирован IP: $ip (истёк срок блокировки)"
-        ) &
-        
+        log_message "✓ Заблокирован IP: $ip (на ${BLOCK_DURATION}s) | Причина: $reason"
         return 0
     else
         # Проверяем, не потому ли ошибка, что IP уже существует
