@@ -109,6 +109,56 @@ systemctl enable waf-ipset.service
 
 Лог работы: `/var/log/auto-block.log`.
 
+## Экспорт блок-листа на MikroTik
+
+После каждого прохода актуальный набор заблокированных IP (из живого ipset, то есть
+без протухших по timeout) выгружается в два файла:
+
+- `/srv/waf/blocked.list` — плоский список IP (по одному на строку), универсальный;
+- `/srv/waf/blocked.rsc` — готовый RouterOS-скрипт для `/import` (на каждый IP
+  `remove`+`add` в address-list, с обновлением timeout).
+
+Пути и имя address-list настраиваются вверху скрипта (`EXPORT_FILE`, `EXPORT_RSC`,
+`MIKROTIK_LIST`) или файлами `$STATE_DIR/export_file`, `$STATE_DIR/export_rsc`.
+Пустое значение переменной отключает соответствующий формат.
+
+### Отдать файл роутеру через nginx
+
+Проще всего — отдавать `.rsc` по HTTP(S), ограничив доступ IP роутера:
+
+```nginx
+location = /waf/blocked.rsc {
+    alias /srv/waf/blocked.rsc;
+    allow 10.123.247.1;   # IP MikroTik
+    deny all;
+}
+```
+
+### Приём на MikroTik (RouterOS)
+
+Планировщик на роутере раз в 5 минут скачивает и импортирует список
+(`address-list` наполняется адресами с нужным timeout):
+
+```rsc
+/system scheduler add name=waf-import interval=5m on-event={
+    /tool fetch url="https://webproxy.example/waf/blocked.rsc" \
+        dst-path="waf-blocked.rsc" mode=https check-certificate=no;
+    :delay 2s;
+    /import file-name="waf-blocked.rsc";
+}
+```
+
+Останется повесить правило `drop` по этому списку (если ещё нет):
+
+```rsc
+/ip firewall filter add chain=input  src-address-list=waf_blacklist action=drop
+/ip firewall filter add chain=forward src-address-list=waf_blacklist action=drop
+```
+
+> `check-certificate=no` нужен только для самоподписанного сертификата; на LAN можно
+> и по `http`. Таким образом один детектор (этот сервер) кормит и локальный iptables,
+> и MikroTik одновременно.
+
 ## Как разобрать, за что заблокирован IP
 
 В ipset хранится только адрес, без причины. Чтобы понять триггер — грепаем логи:

@@ -45,6 +45,17 @@ fi
 ANALYZE_GZ=0
 GZ_PER_LOG=1
 
+# --- Экспорт блок-листа (для внешних потребителей, напр. MikroTik) ---
+# После каждого прохода актуальный набор заблокированных IP (из ipset) выгружается
+# в файлы. Их можно отдавать MikroTik'у (через nginx + /tool fetch), чтобы роутер
+# тоже блокировал эти адреса. Пустое значение переменной = формат отключён.
+EXPORT_FILE="/srv/waf/blocked.list"   # плоский список IP (по одному на строку)
+EXPORT_RSC="/srv/waf/blocked.rsc"     # готовый RouterOS-скрипт для /import
+MIKROTIK_LIST="waf_blacklist"         # имя address-list на MikroTik (для .rsc)
+# Переопределение путей без правки скрипта:
+[ -f "$STATE_DIR/export_file" ] && EXPORT_FILE=$(head -n1 "$STATE_DIR/export_file" 2>/dev/null)
+[ -f "$STATE_DIR/export_rsc" ]  && EXPORT_RSC=$(head -n1 "$STATE_DIR/export_rsc" 2>/dev/null)
+
 # Определение лог-файла
 # 0) Режим per-site по glob-маске имеет приоритет
 if [ -n "$ACCESS_LOG_GLOB" ]; then
@@ -763,6 +774,45 @@ init_ipset() {
     fi
 }
 
+# Экспорт текущего набора заблокированных IP в файлы.
+# Источник истины — живой ipset blocked_ips: протухшие по timeout записи
+# автоматически исчезают, так что файл всегда отражает актуальные блокировки.
+export_block_list() {
+    [ -n "$EXPORT_FILE" ] || [ -n "$EXPORT_RSC" ] || return 0
+
+    # Текущее содержимое ipset -> отсортированный уникальный список IP
+    local ips
+    ips=$(ipset save blocked_ips 2>/dev/null | awk '$1=="add"{print $3}' | sort -u)
+
+    # 1) Плоский список IP (по одному на строку)
+    if [ -n "$EXPORT_FILE" ]; then
+        local d; d=$(dirname "$EXPORT_FILE"); mkdir -p "$d" 2>/dev/null
+        if printf '%s\n' "$ips" | sed '/^$/d' > "${EXPORT_FILE}.tmp.$$"; then
+            mv -f "${EXPORT_FILE}.tmp.$$" "$EXPORT_FILE"
+            chmod 644 "$EXPORT_FILE" 2>/dev/null
+        else
+            rm -f "${EXPORT_FILE}.tmp.$$" 2>/dev/null
+        fi
+    fi
+
+    # 2) Готовый RouterOS-скрипт для /import (remove+add => обновляет timeout)
+    if [ -n "$EXPORT_RSC" ]; then
+        local d; d=$(dirname "$EXPORT_RSC"); mkdir -p "$d" 2>/dev/null
+        local to
+        to=$(printf '%02d:%02d:%02d' $((BLOCK_DURATION/3600)) $(((BLOCK_DURATION%3600)/60)) $((BLOCK_DURATION%60)))
+        {
+            echo "# auto-block WAF feed ($(date '+%Y-%m-%d %H:%M:%S')); list=$MIKROTIK_LIST timeout=$to"
+            printf '%s\n' "$ips" | sed '/^$/d' | while IFS= read -r ip; do
+                echo ":do { /ip firewall address-list remove [find list=$MIKROTIK_LIST address=$ip] } on-error={}"
+                echo "/ip firewall address-list add list=$MIKROTIK_LIST address=$ip timeout=$to comment=waf-auto"
+            done
+        } > "${EXPORT_RSC}.tmp.$$" && mv -f "${EXPORT_RSC}.tmp.$$" "$EXPORT_RSC"
+        chmod 644 "$EXPORT_RSC" 2>/dev/null
+    fi
+
+    log_message "Экспорт блок-листа обновлён: $(printf '%s\n' "$ips" | sed '/^$/d' | wc -l) IP"
+}
+
 # Основная функция
 main() {
     # Проверяем права root
@@ -820,9 +870,12 @@ main() {
 
     # Инициализируем ipset
     init_ipset
-    
+
     # Запускаем анализ
     analyze_logs_fast
+
+    # Выгружаем актуальный блок-лист в файлы (для MikroTik и пр.)
+    export_block_list
 }
 
 # Запуск
