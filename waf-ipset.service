@@ -1,0 +1,16 @@
+[Unit]
+Description=Ensure WAF ipset (blocked_ips) exists before firewall restore
+Documentation=https://github.com/wolfktl/auto-block-waf
+DefaultDependencies=no
+Before=netfilter-persistent.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Создаёт набор, если его ещё нет (timeout должен совпадать с BLOCK_DURATION
+# в auto-block-suspicious.sh и firewall-setup.sh)
+ExecStart=/bin/sh -c 'ipset -exist create blocked_ips hash:ip timeout 7200'
+
+[Install]
+WantedBy=multi-user.target

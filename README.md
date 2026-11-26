@@ -1,0 +1,119 @@
+# auto-block (iptables) + базовый firewall
+
+Локальный вариант: детект сканеров по логам nginx/apache и блокировка через
+**ipset + iptables** на самом сервере (без MikroTik). Переработка оригинального
+[auto-block-suspicious.sh](https://github.com/NickRudoy/bash-waf-iptables).
+
+Два скрипта:
+- `auto-block-suspicious.sh` — анализ логов → блокировка плохих IP в ipset `blocked_ips`;
+- `firewall-setup.sh` — базовая политика iptables (SSH из приватных сетей, 80/443).
+
+## Исправления и доработки относительно оригинала
+
+- **URL-парсинг:** из-за `\s` внутри `[...]` в gawk путь обрезался на первой букве
+  `s` — не детектились `/shell.php`, `/wso.php`, `/etc/passwd`, `settings.php` и т.п. Исправлено.
+- **User-Agent:** в оригинале бралось строго предпоследнее поле (под BitrixVM), из-за
+  чего в стандартном nginx `combined` вместо UA подхватывался Referer и ломался белый
+  список ботов. Теперь корректно для обоих форматов.
+- **SQLi-паттерн `0x…`** сужен (перед `0x` не буква/цифра и ≥6 hex подряд) — убраны
+  массовые ложные блокировки на случайных токенах (например, `access_token` Nextcloud).
+- **gawk** вызывается явно (не абстрактный `awk`): в Debian/Ubuntu по умолчанию mawk,
+  который не умеет 3-арг. `match()`. Добавлена проверка с понятной ошибкой.
+- **Per-site логи:** каталог логов задаётся переменной `NGINX_LOG_DIR`
+  (по умолчанию `/srv/nginx/logs`), из неё строится маска
+  `ACCESS_LOG_GLOB="$NGINX_LOG_DIR/*.access.log"` — анализ логов всех сайтов сразу
+  (`*.error.log` не трогаются). Можно переопределить без правки скрипта файлами
+  `/var/lib/auto-block/log_dir` (каталог) или `/var/lib/auto-block/access_glob`
+  (маска целиком). Пустая маска = прежнее автоопределение одного лога.
+
+## Установка
+
+```bash
+apt install -y gawk ipset iptables-persistent
+mkdir -p /srv/scripts /var/lib/auto-block
+install -m 0755 auto-block-suspicious.sh firewall-setup.sh /srv/scripts/
+```
+
+Включить модуль (иначе анализ пропускается):
+```bash
+mkdir -p /var/lib/auto-block/components
+touch /var/lib/auto-block/components/suspicious.enabled
+```
+
+Профиль CMS (если сайты на WordPress — чтобы не ловить штатные wp-точки):
+```bash
+echo wordpress > /var/lib/auto-block/profile   # generic|bitrix|wordpress
+```
+
+Белый список своих IP (по адресу на строку) — не блокировать никогда:
+```bash
+echo 1.2.3.4 >> /var/lib/auto-block/whitelist.txt
+```
+
+## Firewall
+
+Порядок действий безопасный — применили, проверили SSH в **новой** сессии, потом
+сохранили. Если залочитесь на этапе apply — перезагрузка откатит (ещё не сохранено).
+
+```bash
+/srv/scripts/firewall-setup.sh apply     # применить (НЕ сохраняет)
+# -> открыть вторую SSH-сессию и убедиться, что доступ есть
+/srv/scripts/firewall-setup.sh save      # сохранить правила + ipset для автозагрузки
+/srv/scripts/firewall-setup.sh show      # показать активные правила и ipset
+/srv/scripts/firewall-setup.sh reset     # открыть всё (политика ACCEPT, flush)
+```
+
+Политика INPUT:
+- `blocked_ips` (ipset WAF) → DROP первым правилом;
+- loopback, established/related → ACCEPT; invalid → DROP; ICMP echo (limit 5/s);
+- SSH (порт 22) только из `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`;
+- TCP 80 и 443 — отовсюду;
+- по умолчанию INPUT **DROP**, FORWARD DROP, OUTPUT ACCEPT.
+
+Параметры (вверху `firewall-setup.sh` или через env): `SSH_PORT`, `SSH_ALLOWED`,
+`WEB_PORTS`, `ENABLE_IPV6` (по умолчанию 0 — IPv6 не трогается; если на сервере есть
+IPv6, включите `ENABLE_IPV6=1`, иначе SSH/сервисы по v6 остаются открыты).
+
+### Автозагрузка (persistence)
+
+Для сохранения правил между перезагрузками нужен `netfilter-persistent`:
+
+```bash
+apt install -y netfilter-persistent iptables-persistent ipset
+systemctl enable netfilter-persistent
+```
+
+`firewall-setup.sh save` сохранит правила (`/etc/iptables/rules.v4`) и ipset
+(`/etc/ipset.conf`). Но при старте `iptables-restore` ссылается на ipset
+`blocked_ips`, который должен существовать **до** восстановления правил. Поэтому
+поставьте юнит `waf-ipset.service` (есть в репозитории), создающий набор на раннем
+этапе загрузки:
+
+```bash
+install -m 0644 waf-ipset.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable waf-ipset.service
+```
+
+Записи набора по timeout протухают к перезагрузке — их заново наполнит
+`auto-block-suspicious.sh` по cron. Юнит нужен только чтобы сам набор существовал.
+Подстраховка: `init_ipset` в auto-block пересоздаёт набор и правило DROP при каждом
+запуске, так что защита восстанавливается в течение одного cron-цикла и без юнита.
+
+## Запуск по расписанию (cron)
+
+```cron
+# /etc/cron.d/auto-block
+*/5 * * * * root /srv/scripts/auto-block-suspicious.sh >/dev/null 2>&1
+```
+
+Лог работы: `/var/log/auto-block.log`.
+
+## Как разобрать, за что заблокирован IP
+
+В ipset хранится только адрес, без причины. Чтобы понять триггер — грепаем логи:
+```bash
+IP=1.2.3.4
+grep -hE "(^| )$IP " /srv/nginx/logs/*.access.log | grep -oiE '"[A-Z]+ [^ "]+' | sort | uniq -c | sort -rn
+```
+Снять блок вручную: `ipset del blocked_ips 1.2.3.4` (или дождаться timeout).
