@@ -116,6 +116,16 @@ systemctl enable waf-ipset.service
 */5 * * * * root /srv/scripts/auto-block-suspicious.sh >/dev/null 2>&1
 ```
 
+> **Важно про права на cron-файл.** Файлы в `/etc/cron.d` cron выполняет, только
+> если они принадлежат root и не доступны на запись group/other, иначе задача молча
+> игнорируется (в логе `INSECURE MODE (group/other writable)`):
+> ```bash
+> chown root:root /etc/cron.d/auto-block
+> chmod 644 /etc/cron.d/auto-block
+> ```
+> Имя файла — без точек/расширений. Проверка, что cron запускает задачу:
+> `journalctl -u cron --since "-3min" | grep auto-block` (должно быть `CMD (...)`).
+
 Лог работы: `/var/log/auto-block.log`.
 
 ## Экспорт блок-листа на MikroTik
