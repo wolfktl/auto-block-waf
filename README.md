@@ -23,31 +23,66 @@
   (по умолчанию `/srv/nginx/logs`), из неё строится маска
   `ACCESS_LOG_GLOB="$NGINX_LOG_DIR/*.access.log"` — анализ логов всех сайтов сразу
   (`*.error.log` не трогаются). Можно переопределить без правки скрипта файлами
-  `/var/lib/auto-block/log_dir` (каталог) или `/var/lib/auto-block/access_glob`
-  (маска целиком). Пустая маска = прежнее автоопределение одного лога.
+  `state/log_dir` (каталог) или `state/access_glob` (маска целиком).
+  Пустая маска = прежнее автоопределение одного лога.
+
+## Структура проекта (self-contained)
+
+Проект самодостаточный: все рабочие данные лежат **внутри папки проекта**, рядом
+со скриптами. Корень определяется автоматически по расположению скрипта
+(`BASE_DIR` = каталог `auto-block-suspicious.sh`), поэтому проект можно держать и
+запускать из любого места.
+
+```
+auto-block-waf/
+├── auto-block-suspicious.sh
+├── firewall-setup.sh
+├── waf-ipset.service
+├── state/                  # создаётся автоматически (было /var/lib/auto-block)
+│   ├── whitelist.txt
+│   ├── profile
+│   ├── block_duration
+│   ├── access_glob / log_dir
+│   └── components/suspicious.enabled
+└── logs/
+    └── auto-block.log      # (было /var/log/auto-block.log)
+```
+
+Переопределить при желании: переменные окружения `BASE_DIR`, `STATE_DIR`, `LOG_FILE`.
 
 ## Установка
 
+Разверните проект в отдельный каталог (например `/srv/auto-block-waf`) и запускайте
+скрипты оттуда — `state/` и `logs/` создадутся внутри него автоматически.
+
 ```bash
 apt install -y gawk ipset iptables-persistent
-mkdir -p /srv/scripts /var/lib/auto-block
-install -m 0755 auto-block-suspicious.sh firewall-setup.sh /srv/scripts/
+git clone https://github.com/wolfktl/auto-block-waf /srv/auto-block-waf
+cd /srv/auto-block-waf
+chmod +x auto-block-suspicious.sh firewall-setup.sh
 ```
 
 Включить модуль (иначе анализ пропускается):
 ```bash
-mkdir -p /var/lib/auto-block/components
-touch /var/lib/auto-block/components/suspicious.enabled
+mkdir -p state/components
+touch state/components/suspicious.enabled
 ```
 
 Профиль CMS (если сайты на WordPress — чтобы не ловить штатные wp-точки):
 ```bash
-echo wordpress > /var/lib/auto-block/profile   # generic|bitrix|wordpress
+echo wordpress > state/profile   # generic|bitrix|wordpress
 ```
 
 Белый список своих IP (по адресу на строку) — не блокировать никогда:
 ```bash
-echo 1.2.3.4 >> /var/lib/auto-block/whitelist.txt
+echo 1.2.3.4 >> state/whitelist.txt
+```
+
+### Миграция со старого расположения
+
+Если раньше данные лежали в `/var/lib/auto-block` — перенесите их в проект:
+```bash
+cp -a /var/lib/auto-block/. /srv/auto-block-waf/state/
 ```
 
 Срок блокировки задаётся переменной `BLOCK_DURATION` (секунды) вверху скрипта —
@@ -55,7 +90,7 @@ echo 1.2.3.4 >> /var/lib/auto-block/whitelist.txt
 Применяется и к ipset, и к экспортируемому `.rsc`. Можно переопределить без правки
 скрипта:
 ```bash
-echo 21600 > /var/lib/auto-block/block_duration   # напр. 6 часов
+echo 21600 > state/block_duration   # напр. 6 часов
 # 3600=1ч, 7200=2ч, 86400=1 сутки, 604800=7 суток
 ```
 
@@ -65,11 +100,11 @@ echo 21600 > /var/lib/auto-block/block_duration   # напр. 6 часов
 сохранили. Если залочитесь на этапе apply — перезагрузка откатит (ещё не сохранено).
 
 ```bash
-/srv/scripts/firewall-setup.sh apply     # применить (НЕ сохраняет)
+/srv/auto-block-waf/firewall-setup.sh apply     # применить (НЕ сохраняет)
 # -> открыть вторую SSH-сессию и убедиться, что доступ есть
-/srv/scripts/firewall-setup.sh save      # сохранить правила + ipset для автозагрузки
-/srv/scripts/firewall-setup.sh show      # показать активные правила и ipset
-/srv/scripts/firewall-setup.sh reset     # открыть всё (политика ACCEPT, flush)
+/srv/auto-block-waf/firewall-setup.sh save      # сохранить правила + ipset для автозагрузки
+/srv/auto-block-waf/firewall-setup.sh show      # показать активные правила и ipset
+/srv/auto-block-waf/firewall-setup.sh reset     # открыть всё (политика ACCEPT, flush)
 ```
 
 Политика INPUT:
@@ -85,8 +120,8 @@ echo 21600 > /var/lib/auto-block/block_duration   # напр. 6 часов
 `firewall.env.example`:
 
 ```bash
-cp firewall.env.example /srv/scripts/firewall.env
-chmod 600 /srv/scripts/firewall.env     # читается от root
+cp firewall.env.example /srv/auto-block-waf/firewall.env
+chmod 600 /srv/auto-block-waf/firewall.env     # читается от root
 ```
 
 ```ini
@@ -137,7 +172,7 @@ systemctl enable waf-ipset.service
 
 ```cron
 # /etc/cron.d/auto-block
-*/5 * * * * root /srv/scripts/auto-block-suspicious.sh >/dev/null 2>&1
+*/5 * * * * root /srv/auto-block-waf/auto-block-suspicious.sh >/dev/null 2>&1
 ```
 
 > **Важно про права на cron-файл.** Файлы в `/etc/cron.d` cron выполняет, только
@@ -150,7 +185,7 @@ systemctl enable waf-ipset.service
 > Имя файла — без точек/расширений. Проверка, что cron запускает задачу:
 > `journalctl -u cron --since "-3min" | grep auto-block` (должно быть `CMD (...)`).
 
-Лог работы: `/var/log/auto-block.log`.
+Лог работы: `logs/auto-block.log` в каталоге проекта (путь — переменная `LOG_FILE`).
 
 ## Экспорт блок-листа на MikroTik
 

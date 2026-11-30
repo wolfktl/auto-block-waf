@@ -13,9 +13,18 @@ IPTABLES_CMD="/usr/sbin/iptables"
 IPTABLES_SAVE_CMD="/usr/sbin/iptables-save"
 
 # Конфигурация
-LOG_FILE="/var/log/auto-block.log"
-VERSION="2.3.0-fixed"
-STATE_DIR="/var/lib/auto-block"
+VERSION="2.4.0-selfcontained"
+
+# Корень проекта = каталог этого скрипта (симлинки резолвятся). Все рабочие
+# данные лежат ВНУТРИ проекта, рядом со скриптом — проект самодостаточен
+# (легко переносить/бэкапить/версионировать). Можно переопределить переменными
+# окружения BASE_DIR / STATE_DIR / LOG_FILE.
+_SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+BASE_DIR="${BASE_DIR:-$(cd "$(dirname "$_SELF")" && pwd)}"
+STATE_DIR="${STATE_DIR:-$BASE_DIR/state}"      # было /var/lib/auto-block
+LOG_FILE="${LOG_FILE:-$BASE_DIR/logs/auto-block.log}"
+mkdir -p "$STATE_DIR" "$(dirname "$LOG_FILE")" 2>/dev/null
+
 COMPONENTS_DIR="$STATE_DIR/components"
 # Legacy-флаг (для обратной совместимости со старыми установками)
 LEGACY_STATE_FILE="$STATE_DIR/enabled"
