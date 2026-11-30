@@ -17,23 +17,33 @@ set -u
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 # ------------------------------- Настройки -----------------------------------
-SSH_PORT="${SSH_PORT:-22}"
-SSH_ALLOWED=(
-    "10.0.0.0/8"
-    "172.16.0.0/12"
-    "192.168.0.0/16"
-)
-WEB_PORTS=(80 443)
+# Значения по умолчанию (fallback). Переопределяются файлом .env — см. ниже.
+# Списки (сети, порты) — строкой через пробел: удобно хранить в .env.
+SSH_PORT="22"
+SSH_ALLOWED="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"   # кому разрешён SSH
+WEB_PORTS="80 443"                                        # открытые web-порты
+ALLOW_PING="1"                                            # 1 — отвечать на ICMP echo
+IPSET_NAME="blocked_ips"                                  # должен совпадать с auto-block-suspicious.sh
+BLOCK_TIMEOUT="7200"                                      # timeout ipset, сек
+# IPv6: по умолчанию ВЫКЛ, чтобы случайно не залочить mgmt по v6. Если 1 —
+# аналогичная политика к ip6tables, но SSH по IPv6 закрыт (lo, established,
+# ICMPv6, 80/443). Включать, только если управляете сервером по IPv4.
+ENABLE_IPV6="0"
 
-IPSET_NAME="blocked_ips"     # должен совпадать с auto-block-suspicious.sh
-BLOCK_TIMEOUT=7200           # timeout ipset, сек (как в auto-block)
-ALLOW_PING=1                 # 1 — отвечать на ICMP echo (ping)
-
-# Опциональный IPv6: по умолчанию ВЫКЛ, чтобы случайно не залочить mgmt по v6.
-# Если включить (1) — применяется аналогичная политика к ip6tables, но SSH по
-# IPv6 будет закрыт (разрешены lo, established, ICMPv6, 80/443). Включайте, только
-# если управляете сервером по IPv4.
-ENABLE_IPV6="${ENABLE_IPV6:-0}"
+# --- Загрузка настроек из .env ---
+# Порядок поиска: $FIREWALL_ENV -> <каталог скрипта>/firewall.env -> <каталог>/.env
+# -> /etc/auto-block-waf/firewall.env. Первый существующий побеждает.
+# Файл .env — это обычные строки KEY=value (см. firewall.env.example).
+_SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+FW_ENV_LOADED=""
+_env_candidates="${FIREWALL_ENV:-} ${_SCRIPT_DIR}/firewall.env ${_SCRIPT_DIR}/.env /etc/auto-block-waf/firewall.env"
+for _env in $_env_candidates; do
+    [ -n "$_env" ] && [ -f "$_env" ] || continue
+    # shellcheck disable=SC1090
+    set -a; . "$_env"; set +a
+    FW_ENV_LOADED="$_env"
+    break
+done
 
 # -----------------------------------------------------------------------------
 require_root() {
@@ -58,6 +68,8 @@ apply_rules() {
     ensure_ipset
 
     echo "Применяю правила iptables (SSH из приватных сетей, 80/443 открыты)..."
+    [ -n "$FW_ENV_LOADED" ] && echo "Настройки из: $FW_ENV_LOADED"
+    echo "  SSH_PORT=$SSH_PORT; SSH из: $SSH_ALLOWED; web: $WEB_PORTS; IPv6=$ENABLE_IPV6"
 
     # Чистим INPUT (политику пока НЕ трогаем — текущая SSH-сессия жива,
     # т.к. established/related разрешаем первым делом)
@@ -77,12 +89,12 @@ apply_rules() {
     fi
 
     # 4) SSH только из приватных сетей
-    for net in "${SSH_ALLOWED[@]}"; do
+    for net in $SSH_ALLOWED; do
         iptables -A INPUT -p tcp --dport "$SSH_PORT" -s "$net" -m conntrack --ctstate NEW -j ACCEPT
     done
 
     # 5) HTTP/HTTPS отовсюду
-    for p in "${WEB_PORTS[@]}"; do
+    for p in $WEB_PORTS; do
         iptables -A INPUT -p tcp --dport "$p" -m conntrack --ctstate NEW -j ACCEPT
     done
 
@@ -109,7 +121,7 @@ apply_rules_v6() {
     ip6tables -A INPUT -m conntrack --ctstate INVALID -j DROP
     # ICMPv6 обязателен для работы IPv6 (ND, PMTU) — разрешаем полностью
     ip6tables -A INPUT -p ipv6-icmp -j ACCEPT
-    for p in "${WEB_PORTS[@]}"; do
+    for p in $WEB_PORTS; do
         ip6tables -A INPUT -p tcp --dport "$p" -m conntrack --ctstate NEW -j ACCEPT
     done
     ip6tables -P INPUT DROP
@@ -176,10 +188,14 @@ case "${1:-}" in
   show    показать активные правила INPUT и ipset
   reset   открыть firewall (политика ACCEPT, flush)
 
-Настройки (вверху скрипта или через env):
+Настройки (.env или дефолты вверху скрипта):
+  .env загружен: ${FW_ENV_LOADED:-<не найден, используются дефолты>}
   SSH_PORT=$SSH_PORT, ENABLE_IPV6=$ENABLE_IPV6
-  SSH разрешён из: ${SSH_ALLOWED[*]}
-  Открытые web-порты: ${WEB_PORTS[*]}
+  SSH разрешён из: ${SSH_ALLOWED}
+  Открытые web-порты: ${WEB_PORTS}
+
+Файл .env ищется: \$FIREWALL_ENV -> <каталог скрипта>/firewall.env ->
+<каталог>/.env -> /etc/auto-block-waf/firewall.env (см. firewall.env.example).
 EOF
         ;;
     *) echo "Неизвестная команда: $1 (см. --help)"; exit 1 ;;

@@ -79,9 +79,33 @@ echo 21600 > /var/lib/auto-block/block_duration   # напр. 6 часов
 - TCP 80 и 443 — отовсюду;
 - по умолчанию INPUT **DROP**, FORWARD DROP, OUTPUT ACCEPT.
 
-Параметры (вверху `firewall-setup.sh` или через env): `SSH_PORT`, `SSH_ALLOWED`,
-`WEB_PORTS`, `ENABLE_IPV6` (по умолчанию 0 — IPv6 не трогается; если на сервере есть
-IPv6, включите `ENABLE_IPV6=1`, иначе SSH/сервисы по v6 остаются открыты).
+### Настройки через .env
+
+Параметры задаются в `.env` (дефолты зашиты в скрипт как fallback). Скопируйте
+`firewall.env.example`:
+
+```bash
+cp firewall.env.example /srv/scripts/firewall.env
+chmod 600 /srv/scripts/firewall.env     # читается от root
+```
+
+```ini
+SSH_PORT=22
+SSH_ALLOWED="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"   # сети через пробел
+WEB_PORTS="80 443"
+ALLOW_PING=1
+IPSET_NAME=blocked_ips
+BLOCK_TIMEOUT=7200
+ENABLE_IPV6=0
+```
+
+Порядок поиска файла: `$FIREWALL_ENV` → `<каталог скрипта>/firewall.env` →
+`<каталог>/.env` → `/etc/auto-block-waf/firewall.env` (первый существующий).
+Какой файл подхватился и с какими значениями — видно в `firewall-setup.sh --help`
+и при `apply`.
+
+`ENABLE_IPV6=0` — IPv6 не трогается (если на сервере есть IPv6, SSH/сервисы по v6
+остаются открыты; `ENABLE_IPV6=1` применяет аналогичную политику к ip6tables).
 
 ### Автозагрузка (persistence)
 
