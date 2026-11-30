@@ -44,8 +44,11 @@ auto-block-waf/
 │   ├── block_duration
 │   ├── access_glob / log_dir
 │   └── components/suspicious.enabled
-└── logs/
-    └── auto-block.log      # (было /var/log/auto-block.log)
+├── logs/
+│   └── auto-block.log      # (было /var/log/auto-block.log)
+└── list/                   # экспорт блок-листа (создаётся автоматически)
+    ├── blocked.list
+    └── blocked.rsc
 ```
 
 Переопределить при желании: переменные окружения `BASE_DIR`, `STATE_DIR`, `LOG_FILE`.
@@ -220,25 +223,30 @@ systemctl enable waf-ipset.service
 После каждого прохода актуальный набор заблокированных IP (из живого ipset, то есть
 без протухших по timeout) выгружается в два файла:
 
-- `/srv/waf/blocked.list` — плоский список IP (по одному на строку), универсальный;
-- `/srv/waf/blocked.rsc` — готовый RouterOS-скрипт для `/import` (на каждый IP
+- `list/blocked.list` — плоский список IP (по одному на строку), универсальный;
+- `list/blocked.rsc` — готовый RouterOS-скрипт для `/import` (на каждый IP
   `remove`+`add` в address-list, с обновлением timeout).
 
-Пути и имя address-list настраиваются вверху скрипта (`EXPORT_FILE`, `EXPORT_RSC`,
-`MIKROTIK_LIST`) или файлами `$STATE_DIR/export_file`, `$STATE_DIR/export_rsc`.
+По умолчанию кладутся внутрь проекта — `$BASE_DIR/list/` (каталог создаётся сам).
+Пути и имя address-list настраиваются в `.env` (`EXPORT_FILE`, `EXPORT_RSC`,
+`MIKROTIK_LIST`) или файлами `state/export_file`, `state/export_rsc`.
 Пустое значение переменной отключает соответствующий формат.
 
 ### Отдать файл роутеру через nginx
 
-Проще всего — отдавать `.rsc` по HTTP(S), ограничив доступ IP роутера:
+Проще всего — отдавать `.rsc` по HTTP(S), ограничив доступ IP роутера (путь — туда,
+куда указывает `EXPORT_RSC`):
 
 ```nginx
 location = /waf/blocked.rsc {
-    alias /srv/waf/blocked.rsc;
+    alias /srv/auto-block-waf/list/blocked.rsc;   # = $BASE_DIR/list/blocked.rsc
     allow 10.123.247.1;   # IP MikroTik
     deny all;
 }
 ```
+
+> Если удобнее отдавать из привычного места (`/srv/waf/…`) — задай абсолютные пути
+> в `.env`: `EXPORT_FILE=/srv/waf/blocked.list`, `EXPORT_RSC=/srv/waf/blocked.rsc`.
 
 ### Приём на MikroTik (RouterOS)
 

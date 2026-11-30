@@ -73,8 +73,8 @@ GZ_PER_LOG="${GZ_PER_LOG:-1}"
 # После каждого прохода актуальный набор заблокированных IP (из ipset) выгружается
 # в файлы. Их можно отдавать MikroTik'у (через nginx + /tool fetch), чтобы роутер
 # тоже блокировал эти адреса. Пустое значение переменной = формат отключён.
-EXPORT_FILE="${EXPORT_FILE:-/srv/waf/blocked.list}"   # плоский список IP (по одному на строку)
-EXPORT_RSC="${EXPORT_RSC:-/srv/waf/blocked.rsc}"     # готовый RouterOS-скрипт для /import
+EXPORT_FILE="${EXPORT_FILE:-$BASE_DIR/list/blocked.list}"   # плоский список IP (по одному на строку)
+EXPORT_RSC="${EXPORT_RSC:-$BASE_DIR/list/blocked.rsc}"      # готовый RouterOS-скрипт для /import
 MIKROTIK_LIST="${MIKROTIK_LIST:-waf_blacklist}"         # имя address-list на MikroTik (для .rsc)
 # Переопределение путей без правки скрипта:
 [ -f "$STATE_DIR/export_file" ] && EXPORT_FILE=$(head -n1 "$STATE_DIR/export_file" 2>/dev/null)
