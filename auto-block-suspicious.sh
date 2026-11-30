@@ -247,8 +247,7 @@ SUSPICIOUS_PATTERNS=(
     "/etc/passwd"
     "/bin/bash"
     "/usr/bin"
-    "cmd="
-    "exec="
+    "(cmd|exec)=[^&]*(%20|%2[fF]|%3[bB]|%7[cC]|%60|%24|[ +/;|\`\$])"
     "system\("
     
     # Сканеры и эксплойты
@@ -599,8 +598,12 @@ analyze_logs_fast() {
             suspicious_match = 1
         }
         
-        # Выполнение команд (жёсткие паттерны)
-        if (url ~ /(\/etc\/passwd|\/bin\/bash|\/usr\/bin|cmd=|exec=|system\()/) {
+        # Выполнение команд (жёсткие паттерны). cmd=/exec= срабатывают ТОЛЬКО если
+        # за ними идёт шелл-метасимвол, пробел или слеш (признак инъекции:
+        # cmd=;id, cmd=|whoami, cmd=cat /etc/passwd, cmd=$(...), в т.ч. url-encoded).
+        # Иначе ловили легитимные параметры приложений (напр. 1С: cmd=layouter).
+        if (url ~ /(\/etc\/passwd|\/bin\/bash|\/usr\/bin|system\()/ ||
+            url ~ /(cmd|exec)=[^&]*(%20|%2[fF]|%3[bB]|%7[cC]|%60|%24|[ +\/;|`$])/) {
             suspicious_match = 1
         }
         
