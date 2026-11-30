@@ -790,14 +790,20 @@ export_block_list() {
     local ips
     ips=$(ipset save blocked_ips 2>/dev/null | awk '$1=="add"{print $3}' | sort -u)
 
+    # Права на итоговые файлы (читатель — nginx/MikroTik-fetch). Выставляем 644
+    # на ВРЕМЕННЫЙ файл ДО атомарного mv, чтобы после rename файл сразу был 644
+    # (без окна, когда права — от umask). Переопределяется переменной EXPORT_MODE.
+    local mode="${EXPORT_MODE:-644}"
+
     # 1) Плоский список IP (по одному на строку)
     if [ -n "$EXPORT_FILE" ]; then
         local d; d=$(dirname "$EXPORT_FILE"); mkdir -p "$d" 2>/dev/null
-        if printf '%s\n' "$ips" | sed '/^$/d' > "${EXPORT_FILE}.tmp.$$"; then
-            mv -f "${EXPORT_FILE}.tmp.$$" "$EXPORT_FILE"
-            chmod 644 "$EXPORT_FILE" 2>/dev/null
+        local tmp="${EXPORT_FILE}.tmp.$$"
+        if printf '%s\n' "$ips" | sed '/^$/d' > "$tmp"; then
+            chmod "$mode" "$tmp" 2>/dev/null
+            mv -f "$tmp" "$EXPORT_FILE"      # atomic rename в пределах каталога
         else
-            rm -f "${EXPORT_FILE}.tmp.$$" 2>/dev/null
+            rm -f "$tmp" 2>/dev/null
         fi
     fi
 
@@ -806,14 +812,19 @@ export_block_list() {
         local d; d=$(dirname "$EXPORT_RSC"); mkdir -p "$d" 2>/dev/null
         local to
         to=$(printf '%02d:%02d:%02d' $((BLOCK_DURATION/3600)) $(((BLOCK_DURATION%3600)/60)) $((BLOCK_DURATION%60)))
-        {
+        local tmp="${EXPORT_RSC}.tmp.$$"
+        if {
             echo "# auto-block WAF feed ($(date '+%Y-%m-%d %H:%M:%S')); list=$MIKROTIK_LIST timeout=$to"
             printf '%s\n' "$ips" | sed '/^$/d' | while IFS= read -r ip; do
                 echo ":do { /ip firewall address-list remove [find list=$MIKROTIK_LIST address=$ip] } on-error={}"
                 echo "/ip firewall address-list add list=$MIKROTIK_LIST address=$ip timeout=$to comment=waf-auto"
             done
-        } > "${EXPORT_RSC}.tmp.$$" && mv -f "${EXPORT_RSC}.tmp.$$" "$EXPORT_RSC"
-        chmod 644 "$EXPORT_RSC" 2>/dev/null
+        } > "$tmp"; then
+            chmod "$mode" "$tmp" 2>/dev/null
+            mv -f "$tmp" "$EXPORT_RSC"       # atomic rename в пределах каталога
+        else
+            rm -f "$tmp" 2>/dev/null
+        fi
     fi
 
     log_message "Экспорт блок-листа обновлён: $(printf '%s\n' "$ips" | sed '/^$/d' | wc -l) IP"
