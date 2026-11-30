@@ -2,6 +2,7 @@
 /state/
 /logs/
 firewall.env
+auto-block.env
 .env
 
 # Экспортируемые блок-листы, если кладутся внутрь проекта

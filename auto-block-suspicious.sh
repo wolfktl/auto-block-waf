@@ -21,6 +21,21 @@ VERSION="2.4.0-selfcontained"
 # окружения BASE_DIR / STATE_DIR / LOG_FILE.
 _SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
 BASE_DIR="${BASE_DIR:-$(cd "$(dirname "$_SELF")" && pwd)}"
+
+# --- Загрузка настроек из .env ---
+# Все переменные ниже можно задать в .env (см. auto-block.env.example). Дефолты
+# в скрипте — fallback. Порядок поиска: $AUTOBLOCK_ENV -> <проект>/.env ->
+# <проект>/auto-block.env -> /etc/auto-block-waf/auto-block.env (первый найденный).
+ENV_LOADED=""
+_env_candidates="${AUTOBLOCK_ENV:-} ${BASE_DIR}/.env ${BASE_DIR}/auto-block.env /etc/auto-block-waf/auto-block.env"
+for _env in $_env_candidates; do
+    [ -n "$_env" ] && [ -f "$_env" ] || continue
+    # shellcheck disable=SC1090
+    set -a; . "$_env"; set +a
+    ENV_LOADED="$_env"
+    break
+done
+
 STATE_DIR="${STATE_DIR:-$BASE_DIR/state}"      # было /var/lib/auto-block
 LOG_FILE="${LOG_FILE:-$BASE_DIR/logs/auto-block.log}"
 mkdir -p "$STATE_DIR" "$(dirname "$LOG_FILE")" 2>/dev/null
@@ -36,7 +51,7 @@ PROFILE_FILE="$STATE_DIR/profile"
 ACCESS_LOG_FILE="$STATE_DIR/access_log"
 
 # Каталог с логами nginx (по файлу на сайт: <site>.access.log)
-NGINX_LOG_DIR="/srv/nginx/logs"
+NGINX_LOG_DIR="${NGINX_LOG_DIR:-/srv/nginx/logs}"
 
 # Per-site логи: glob-маска — анализируются ВСЕ совпавшие файлы сразу
 # (*.error.log не трогаются). Можно несколько масок через пробел. Пусто = старое
@@ -46,21 +61,21 @@ NGINX_LOG_DIR="/srv/nginx/logs"
 if [ -f "$STATE_DIR/log_dir" ]; then
     NGINX_LOG_DIR=$(head -n1 "$STATE_DIR/log_dir" 2>/dev/null)
 fi
-ACCESS_LOG_GLOB="$NGINX_LOG_DIR/*.access.log"
+ACCESS_LOG_GLOB="${ACCESS_LOG_GLOB:-$NGINX_LOG_DIR/*.access.log}"
 if [ -f "$STATE_DIR/access_glob" ]; then
     ACCESS_LOG_GLOB=$(head -n1 "$STATE_DIR/access_glob" 2>/dev/null)
 fi
 # Анализировать свежие .gz-архивы ротации (0/1) и сколько архивов на каждый лог
-ANALYZE_GZ=0
-GZ_PER_LOG=1
+ANALYZE_GZ="${ANALYZE_GZ:-0}"
+GZ_PER_LOG="${GZ_PER_LOG:-1}"
 
 # --- Экспорт блок-листа (для внешних потребителей, напр. MikroTik) ---
 # После каждого прохода актуальный набор заблокированных IP (из ipset) выгружается
 # в файлы. Их можно отдавать MikroTik'у (через nginx + /tool fetch), чтобы роутер
 # тоже блокировал эти адреса. Пустое значение переменной = формат отключён.
-EXPORT_FILE="/srv/waf/blocked.list"   # плоский список IP (по одному на строку)
-EXPORT_RSC="/srv/waf/blocked.rsc"     # готовый RouterOS-скрипт для /import
-MIKROTIK_LIST="waf_blacklist"         # имя address-list на MikroTik (для .rsc)
+EXPORT_FILE="${EXPORT_FILE:-/srv/waf/blocked.list}"   # плоский список IP (по одному на строку)
+EXPORT_RSC="${EXPORT_RSC:-/srv/waf/blocked.rsc}"     # готовый RouterOS-скрипт для /import
+MIKROTIK_LIST="${MIKROTIK_LIST:-waf_blacklist}"         # имя address-list на MikroTik (для .rsc)
 # Переопределение путей без правки скрипта:
 [ -f "$STATE_DIR/export_file" ] && EXPORT_FILE=$(head -n1 "$STATE_DIR/export_file" 2>/dev/null)
 [ -f "$STATE_DIR/export_rsc" ]  && EXPORT_RSC=$(head -n1 "$STATE_DIR/export_rsc" 2>/dev/null)
@@ -122,8 +137,9 @@ else
     fi
 fi
 
-# Профиль сайта (по умолчанию generic, может быть изменён установщиком)
-CMS_PROFILE="generic"
+# Профиль сайта (generic|bitrix|wordpress). Берётся из .env (CMS_PROFILE),
+# либо из файла state/profile — файл имеет приоритет.
+CMS_PROFILE="${CMS_PROFILE:-generic}"
 if [ -f "$PROFILE_FILE" ]; then
     CMS_PROFILE=$(tr '[:upper:]' '[:lower:]' < "$PROFILE_FILE" 2>/dev/null || echo "generic")
     case "$CMS_PROFILE" in
@@ -136,15 +152,15 @@ if [ -f "$PROFILE_FILE" ]; then
 fi
 
 # Пороги для блокировки
-MIN_SUSPICIOUS_REQUESTS=3    # Минимум «жёстких» подозрительных запросов
-WP_SOFT_THRESHOLD=20         # Порог для «мягких» WordPress‑паттернов (брутфорс)
-TIME_WINDOW=300              # Окно анализа в секундах (5 минут)
+MIN_SUSPICIOUS_REQUESTS="${MIN_SUSPICIOUS_REQUESTS:-3}"    # Минимум «жёстких» подозрительных запросов
+WP_SOFT_THRESHOLD="${WP_SOFT_THRESHOLD:-20}"         # Порог для «мягких» WordPress‑паттернов (брутфорс)
+TIME_WINDOW="${TIME_WINDOW:-300}"              # Окно анализа в секундах (5 минут)
 
 # На сколько блокировать IP (в секундах). Это таймаут записи ipset: по его
 # истечении адрес автоматически разблокируется. Применяется и к ipset, и к
 # экспортируемому .rsc для MikroTik.
 # Примеры: 3600=1ч, 7200=2ч, 21600=6ч, 86400=1 сутки, 604800=7 суток.
-BLOCK_DURATION=7200
+BLOCK_DURATION="${BLOCK_DURATION:-7200}"
 # Переопределение без правки скрипта: положить число в $STATE_DIR/block_duration
 if [ -f "$STATE_DIR/block_duration" ]; then
     _bd=$(head -n1 "$STATE_DIR/block_duration" 2>/dev/null | tr -cd '0-9')
@@ -879,6 +895,7 @@ main() {
         log_message "Продолжаем работу, возможно логи появятся позже"
     fi
     
+    [ -n "$ENV_LOADED" ] && log_message "Настройки из .env: $ENV_LOADED"
     log_message "Используется лог: $ACCESS_LOG (формат: $LOG_FORMAT)"
     
     # Проверяем состояние модуля suspicious

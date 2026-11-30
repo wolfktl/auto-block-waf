@@ -62,6 +62,34 @@ cd /srv/auto-block-waf
 chmod +x auto-block-suspicious.sh firewall-setup.sh
 ```
 
+### Настройки через .env
+
+Все переменные `auto-block-suspicious.sh` можно задать одним файлом `.env`
+(каталоги логов, пороги детекта, срок блокировки, профиль, пути экспорта).
+Дефолты в скрипте — fallback.
+
+```bash
+cp auto-block.env.example .env     # рядом со скриптом в каталоге проекта
+# правишь значения под себя
+```
+
+Пример `.env`:
+```ini
+NGINX_LOG_DIR=/srv/nginx/logs
+CMS_PROFILE=generic              # generic|bitrix|wordpress
+MIN_SUSPICIOUS_REQUESTS=3
+BLOCK_DURATION=7200
+EXPORT_FILE=/srv/waf/blocked.list
+EXPORT_RSC=/srv/waf/blocked.rsc
+MIKROTIK_LIST=waf_blacklist
+```
+
+Поиск файла: `$AUTOBLOCK_ENV` → `<проект>/.env` → `<проект>/auto-block.env` →
+`/etc/auto-block-waf/auto-block.env` (первый найденный; попадает в лог при запуске).
+Приоритет: быстрые файлы-переопределения в `state/` (`block_duration`, `profile`,
+`access_glob`, `log_dir`) перекрывают `.env` — удобно для разовой правки без
+редактирования `.env`.
+
 Включить модуль (иначе анализ пропускается):
 ```bash
 mkdir -p state/components
